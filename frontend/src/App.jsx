@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import MapView from './components/MapView.jsx'
 import SourceDetails from './components/SourceDetails.jsx'
 import { formatValue } from './utils/format.js'
@@ -12,6 +12,19 @@ export default function App() {
   const [totalFrames, setTotalFrames] = useState(1)
   const [isPlaying, setIsPlaying] = useState(false)
   const [backendConnected, setBackendConnected] = useState(false)
+  const [dataSource, setDataSource] = useState('file')
+
+  const handleFramesLoaded = useCallback((count) => {
+    setTotalFrames(count)
+    setCurrentFrame((frame) => Math.min(frame, Math.max(0, count - 1)))
+  }, [])
+
+  function selectSource(next) {
+    setDataSource(next)
+    setSelectedUAS(null)
+    setIsPlaying(false)
+    setCurrentFrame(next === 'interuss' ? Number.MAX_SAFE_INTEGER : 0)
+  }
 
   const displayedUAS = selectedUAS 
     ? currentTracks.find(
@@ -65,7 +78,23 @@ export default function App() {
         <h1>VT UAS Airspace Monitor</h1>
 
         <div className="header-status">
-          <span className="badge">SIMULATION</span>
+          <div className="source-toggle">
+            <button
+              type="button"
+              className={dataSource === 'file' ? 'active' : ''}
+              onClick={() => selectSource('file')}
+            >
+              File
+            </button>
+            <button
+              type="button"
+              className={dataSource === 'interuss' ? 'active' : ''}
+              onClick={() => selectSource('interuss')}
+            >
+              InterUSS
+            </button>
+          </div>
+          <span className="badge">{dataSource === 'interuss' ? 'INTERUSS' : 'FILE'}</span>
 
           <span className={backendConnected ? 'status-connected ' : 'status-disconnected'}>
             {backendConnected ? '● Backend Connected' : '● Backend Disconnected'}
@@ -79,9 +108,10 @@ export default function App() {
           {/* Interactive Map */}
           <div className="app-map">
             <MapView
+              source={dataSource}
               onSelectUAS={setSelectedUAS}
               currentFrame={currentFrame}
-              onFramesLoaded={setTotalFrames}
+              onFramesLoaded={handleFramesLoaded}
               onTracksUpdated={setCurrentTracks}
             />
           </div>

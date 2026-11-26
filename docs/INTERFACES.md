@@ -162,11 +162,11 @@ If the server answers with an error, the pipeline raises an error that includes 
 
 ## 5. Dashboard API
 
-FastAPI, started from the repo root with `python -m uvicorn dashboard_api.app:app --port 8000`. It reads `build/normalized_tracks.json` and `scenarios/campus_origin.json`. It never writes to them.
+FastAPI, started from the repo root with `python -m uvicorn dashboard_api.app:app --port 8000`. `source=file` reads `build/normalized_tracks.json` and `scenarios/campus_origin.json`. `source=interuss` reads flights from the mock Service Provider. Neither mode writes the track file.
 
 `GET /api/status` returns `{ "ok": true, "server_time": "...", "tracks_file_found": true }`.
 
-`GET /api/tracks` returns:
+`GET /api/tracks` and `GET /api/tracks?source=file` return:
 
 ```json
 {
@@ -179,9 +179,13 @@ FastAPI, started from the repo root with `python -m uvicorn dashboard_api.app:ap
 }
 ```
 
-Each point has `track_id`, `time`, `lat`, `lng`, `alt`, `speed_mps`, `heading_deg`, `vertical_speed_mps`, `uncertainty_m`, `source`, and `source_meta`. A numeric field that is missing or not finite comes back as `null`. `source_meta` is `null` when the file point has none. A point without a valid `track_id`, `time`, `lat`, or `lng` is dropped and counted in `skipped_points`. Points are grouped by `track_id` and sorted by time.
+`GET /api/tracks?source=interuss` gets a token from port 8085 with scope `rid.display_provider`, then calls `GET http://localhost:8081/mock/ridsp/v2/uss/flights`. The query uses `view=37.220,-80.435,37.240,-80.415` and `recent_positions_duration=60`. An optional `view` query on `/api/tracks` replaces that box. It must be four numbers, `lat,lng,lat,lng`.
 
-Errors: `404` when the track file is missing (run the pipeline first), `422` when the file has no `points` list.
+The reply uses the same `tracks` list. `source` is `interuss`. `uncertainty_m` is the ceiling of the reported horizontal class (`HA1m` is 1, `HA3m` is 3, `HA10m` is 10, `HA30m` is 30). `HAUnknown` and any other class become `null`. Speed, heading, and vertical speed are filled on the current position only. A speed of 255, a heading of 361, or a vertical speed of 63 is unknown and becomes `null`. `source_meta` is `null`. When the reply has no usable flights, `tracks` is empty and `note` explains that the Service Provider only returns the last 60 seconds, while a publish starts about 120 seconds ahead.
+
+Errors: `400` when `source` is not `file` or `interuss`. `404` when the track file is missing. `422` when the file has no `points` list, or when `view` is not four coordinates. `502` when the token or flights request fails, including when nothing is listening on port 8081.
+
+Each point has `track_id`, `time`, `lat`, `lng`, `alt`, `speed_mps`, `heading_deg`, `vertical_speed_mps`, `uncertainty_m`, `source`, and `source_meta`. A numeric field that is missing or not finite comes back as `null`. On a file point, `source_meta` is `null` when the file point has none. A point without a valid `track_id`, `time`, `lat`, or `lng` is dropped and counted in `skipped_points`. Points are grouped by `track_id` and sorted by time.
 
 ## 6. Python functions
 
@@ -200,5 +204,6 @@ Errors: `404` when the track file is missing (run the pipeline first), `422` whe
 | `publish.mock_uss.write_track_points(points, path)` | `list[TrackPoint]`, output path | none. Writes the track file |
 | `publish.mock_uss.publish_tracks(points, *, mock_uss_url, oauth_url, test_id, lead_s=120, include_metadata=True)` | `list[TrackPoint]` | the sandbox reply (`dict`) |
 | `pipeline.process_local_detections(input_path, origin_path, *, max_tracks=3, gate_m=25.0, loader=..., announce=False)` | input and origin paths | `list[TrackPoint]` |
+| `dashboard_api.sources.interuss_source.load_tracks_interuss(origin_path, *, mock_uss_url, oauth_url, view)` | origin file and optional URLs | the dashboard track document, `source` `interuss` |
 
 Data types are in `middleware/models.py`: `Detection`, `DetectionFrame`, `TrackPoint`, `GeoPoint`, `SourceMeta`, `AntennaArray`.

@@ -15,7 +15,7 @@ middleware/          Pipeline we write (Python, standard library only)
   uncertainty/       Position uncertainty (radar keeps its range resolution, other input is estimated from power)
   publish/           mock_uss.py writes the track file and PUTs the injection to the sandbox
                      interuss_adapter.py is a prototype payload converter used by interuss_demo.py, not by --publish
-dashboard_api/       FastAPI service that serves build/normalized_tracks.json to the map
+dashboard_api/       FastAPI service. Serves the track file, or flights read back from the mock Service Provider
 frontend/            React and Leaflet map (see frontend/README.md)
 tools/               radar_intake.py runs HermesPy and writes a radar input file
                      sionna_scene_run.py flies drones through the campus Sionna scene (see tools/README.md)

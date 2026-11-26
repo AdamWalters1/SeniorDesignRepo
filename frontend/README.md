@@ -233,11 +233,7 @@ The dashboard displays a connection indicator in the header.
 
 ### Tracking Data
 
-`MapView.jsx` requests:
-
-```javascript
-fetch('/api/tracks')
-```
+`MapView.jsx` requests `/api/tracks` for the file, or `/api/tracks?source=interuss` when InterUSS is selected in the header. InterUSS is requested again every 5 seconds.
 
 FastAPI returns a JSON response containing tracks grouped by `track_id`.
 
@@ -309,9 +305,9 @@ Retrieve the published flight data through FastAPI:
 
 `http://localhost:8000/api/tracks?source=interuss`
 
-**Current integration status:** InterUSS publishing and flight retrieval have been tested successfully. FastAPI supports the InterUSS data source, but the React frontend still requests file-based tracking data by default.
+The header has a File / InterUSS switch. File is the default and plays back the full track file. InterUSS shows whatever the mock Service Provider is reporting for the campus area.
 
-InterUSS currently supplies individual current drone positions through this integration, rather than the complete historical point sequence used for frontend playback.
+**Current integration status:** Publishing uses the injection route. The map's InterUSS switch reads `GET /mock/ridsp/v2/uss/flights` on port 8081. That reply is the last 60 seconds, not the full file, and it stays empty until the published times are current.
 
 ## 8. Important Functions and State
 

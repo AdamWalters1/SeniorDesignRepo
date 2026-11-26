@@ -27,6 +27,7 @@ function getAltitudeColor(altitude) {
 }
 
 export default function MapView({
+  source,
   onSelectUAS,
   currentFrame,
   onFramesLoaded,
@@ -34,29 +35,52 @@ export default function MapView({
 }) {
   const [allPoints, setAllPoints] = useState([])
   const [error, setError] = useState(null)
+  const [note, setNote] = useState('')
 
   useEffect(() => {
-    fetch('/api/tracks')
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error('Unable to load tracking data')
-        }
-        return response.json()
-      })
-      .then((data) => {
-        const points = data.tracks.flatMap(track => track.points)
+    let cancelled = false
 
-        setAllPoints(points)
+    const load = () => {
+      const query = source === 'interuss' ? '?source=interuss' : ''
+      fetch(`/api/tracks${query}`)
+        .then(async (response) => {
+          if (!response.ok) {
+            const body = await response.json().catch(() => ({}))
+            const detail = typeof body.detail === 'string' ? body.detail : 'Unable to load tracking data'
+            throw new Error(detail)
+          }
+          return response.json()
+        })
+        .then((data) => {
+          if (cancelled) return
+          const points = data.tracks.flatMap((track) => track.points)
+          setAllPoints(points)
+          setError(null)
+          setNote(data.note || '')
+          const timestamps = [...new Set(points.map((point) => point.time))].sort()
+          onFramesLoaded(timestamps.length)
+        })
+        .catch((err) => {
+          if (cancelled) return
+          setAllPoints([])
+          setNote('')
+          setError(err.message)
+          onFramesLoaded(0)
+        })
+    }
 
-        // Count unique simulation timestamps
-        const timestamps = [
-          ...new Set(points.map((point) => point.time)),
-        ].sort()
-
-        onFramesLoaded(timestamps.length)
-      })
-      .catch((err) => setError(err.message))
-  }, [onFramesLoaded])
+    load()
+    if (source !== 'interuss') {
+      return () => {
+        cancelled = true
+      }
+    }
+    const timer = setInterval(load, 5000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [source, onFramesLoaded])
 
   // All available simulation timestamps
   const timestamps = [
@@ -93,6 +117,7 @@ export default function MapView({
 
   return (
   <div className="map-wrapper">
+    {(error || note) && <div className="map-banner">{error || note}</div>}
     <MapContainer
       center={CAMPUS_CENTER}
       zoom={INITIAL_ZOOM}
