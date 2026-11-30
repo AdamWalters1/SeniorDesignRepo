@@ -86,6 +86,30 @@ class InterussSourceTests(unittest.TestCase):
         self.assertEqual(empty["tracks"], [])
         self.assertIn("60 seconds", empty["note"])
 
+    def test_flights_that_share_an_id_become_one_path(self) -> None:
+        older = _flight()
+        newer = _flight()
+        newer["current_state"] = {
+            "timestamp": "2026-10-12T19:26:00Z",
+            "position": {"lat": 37.24, "lng": -80.41, "alt": 130, "accuracy_h": "HA10m"},
+            "track": 45,
+            "speed": 6,
+            "vertical_speed": 1,
+        }
+        newer["recent_positions"] = [
+            {
+                "time": "2026-10-12T19:26:00Z",
+                "position": {"lat": 37.24, "lng": -80.41, "alt": 130, "accuracy_h": "HA10m"},
+            }
+        ]
+        document = flights_to_document({"flights": [older, newer]}, ORIGIN, view="1,2,3,4")
+        self.assertEqual([track["track_id"] for track in document["tracks"]], ["t1"])
+        self.assertEqual(
+            [point["time"] for point in document["tracks"][0]["points"]],
+            ["2026-10-12T19:24:00Z", "2026-10-12T19:25:00Z", "2026-10-12T19:26:00Z"],
+        )
+        self.assertEqual(document["tracks"][0]["points"][-1]["speed_mps"], 6)
+
     def test_load_asks_for_the_display_scope_and_the_flights_url(self) -> None:
         seen: list[tuple[str, str]] = []
 

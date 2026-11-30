@@ -112,6 +112,15 @@ python tools/sionna_scene_run.py scenarios/campus_2drone_10s.json --scene <path>
 python -m middleware.pipeline build/sionna_detections.json --origin scenarios/campus_origin.json --output build/sionna_tracks.json
 ```
 
+To hand each frame to the pipeline as soon as it is traced, add `--stream`. Stdout is one local-format JSON object per line. Progress is on stderr. The pipeline keeps one tracker for the whole run. `--publish` stamps that frame about 5 seconds ahead instead of sending the finished file 120 seconds ahead. If ray tracing cannot hold one frame per second, drop `--stream` and replay the saved file. The publisher and the map stay the same.
+
+```
+python tools/sionna_scene_run.py scenarios/campus_2drone_10s.json --scene <path>/burrus-test-3.xml --stream \
+  | python -m middleware.pipeline - --stream --origin scenarios/campus_origin.json --publish
+
+python -m middleware.pipeline build/sionna_detections.json --origin scenarios/campus_origin.json --replay --publish
+```
+
 Takes about 12 s for 11 frames. The same seed gives the same output on the same machine.
 `data/sionna/campus_2drone_10s.json` (two aircraft that cross paths) is the result with the
 defaults. To check the script still reproduces it, run the tests with

@@ -34,8 +34,9 @@ _HORIZONTAL_CLASS_M = {
 
 EMPTY_NOTE = (
     "The Service Provider returned no flights in the campus view. "
-    "It only reports positions from the last 60 seconds, and a publish "
-    "shifts samples about 120 seconds ahead, so this stays empty until those times are current."
+    "It only reports positions from the last 60 seconds. A file publish "
+    "starts samples about 120 seconds ahead, and a live publish starts each "
+    "frame about 5 seconds ahead, so this stays empty until those times are current."
 )
 
 
@@ -134,6 +135,28 @@ def _heading(value: Any) -> float | None:
     return number
 
 
+def _merge_tracks(tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One track per id. A live publish stores each update as its own flight."""
+    grouped: dict[str, dict[str, dict[str, Any]]] = {}
+    for track in tracks:
+        points = grouped.setdefault(track["track_id"], {})
+        for point in track["points"]:
+            existing = points.get(point["time"])
+            if existing is None or (
+                existing.get("speed_mps") is None and point.get("speed_mps") is not None
+            ):
+                points[point["time"]] = point
+    merged = [
+        {
+            "track_id": track_id,
+            "points": sorted(points.values(), key=lambda point: parse_utc(point["time"])),
+        }
+        for track_id, points in grouped.items()
+    ]
+    merged.sort(key=lambda track: track["track_id"])
+    return merged
+
+
 def flights_to_document(payload: dict[str, Any], origin: dict[str, float], *, view: str) -> dict[str, Any]:
     """Turn a flights reply into the same track document the file reader returns."""
     flights = payload.get("flights")
@@ -213,11 +236,11 @@ def flights_to_document(payload: dict[str, Any], origin: dict[str, float], *, vi
         tracks.append(
             {
                 "track_id": track_id,
-                "points": sorted(by_time.values(), key=lambda point: parse_utc(point["time"])),
+                "points": list(by_time.values()),
             }
         )
 
-    tracks.sort(key=lambda track: track["track_id"])
+    tracks = _merge_tracks(tracks)
     document = {
         "source": "interuss",
         "origin": origin,

@@ -75,7 +75,7 @@ export default function MapView({
         cancelled = true
       }
     }
-    const timer = setInterval(load, 5000)
+    const timer = setInterval(load, 1000)
     return () => {
       cancelled = true
       clearInterval(timer)

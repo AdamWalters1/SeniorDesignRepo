@@ -250,15 +250,17 @@ def read_source_meta(
     )
 
 
-def load_detection_frames(
-    path: str | Path, *, issues: list[str] | None = None
+def frames_from_local_document(
+    document: dict[str, Any],
+    *,
+    issues: list[str] | None = None,
+    source: str = "input",
 ) -> list[DetectionFrame]:
-    """Load HermesPy-like local point-cloud frames.
+    """Build local-metre frames from one already-parsed document.
 
     A reading with a missing, null, wrongly shaped or non-positive field is
     skipped and logged. Pass a list as ``issues`` to collect the messages.
     """
-    document = _read_json(path)
     source_meta = read_source_meta(document.get("sensor"), issues)
     sensor_id = source_meta.sensor_id
     frames: list[DetectionFrame] = []
@@ -286,8 +288,19 @@ def load_detection_frames(
                 skip_reading(issues, f"frame {frame_index} reading {item_index}: {error}")
         frames.append(DetectionFrame(raw_frame["time"], detections))
     if not frames:
-        raise ValueError(f"{path} contains no detection frames")
+        raise ValueError(f"{source} contains no detection frames")
     return frames
+
+
+def load_detection_frames(
+    path: str | Path, *, issues: list[str] | None = None
+) -> list[DetectionFrame]:
+    """Load HermesPy-like local point-cloud frames.
+
+    A reading with a missing, null, wrongly shaped or non-positive field is
+    skipped and logged. Pass a list as ``issues`` to collect the messages.
+    """
+    return frames_from_local_document(_read_json(path), issues=issues, source=str(path))
 
 
 def _geocoded_meta(raw: Any) -> SourceMeta | None:

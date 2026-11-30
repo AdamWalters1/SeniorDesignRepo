@@ -77,6 +77,22 @@ fields are kept and no reading is skipped. When `num_elements` is valid, an elem
 at or above it makes that list ignored, and `element_positions_m` must have exactly
 `num_elements` offsets. If nothing usable is left, the array is treated as absent.
 
+### 1.6 A live stream
+
+`--stream` reads one JSON object per line. Each object is a local document (1.1) or a radar document (1.2), usually with a single frame. A blank line is ignored. A line that is not a JSON object, or that has no usable frame, is skipped and logged. The tracker is not reset between lines.
+
+`tools/sionna_scene_run.py --stream` writes these lines to stdout and flushes each one. Progress goes to stderr. The pipeline does not import Sionna.
+
+```
+python tools/sionna_scene_run.py scenarios/campus_2drone_10s.json --scene <path>/burrus-test-3.xml --stream | python -m middleware.pipeline - --stream --origin scenarios/campus_origin.json --publish
+```
+
+`--replay` reads a finished local or radar file and waits out the gap between frame timestamps before handling the next frame. It uses the same per-frame publish as `--stream`.
+
+```
+python -m middleware.pipeline data/sionna/campus_2drone_10s.json --origin scenarios/campus_origin.json --replay --publish
+```
+
 ### 1.5 Skipped readings
 
 A reading is skipped, logged as `Skipped reading: ...`, and never becomes a track when:
@@ -126,6 +142,8 @@ Used by `--publish`. Defaults: mock Service Provider `http://localhost:8081`, to
 2. **Inject.** `PUT {mock_uss}/ridsp/injection/tests/{test_id}` with `Authorization: Bearer {token}` and `Content-Type: application/json`. A new `test_id` is made on each run.
 
 Before sending, sample times are shifted so the first sample starts `--lead-seconds` (default 120) ahead of the clock, because the DSS rejects a start in the past. If a flight changes by less than 0.0001 degrees in latitude or longitude, one extra point is added 1 second after the last, because the DSS rejects an area with no width.
+
+`--stream --publish` and `--replay --publish` do not use `--lead-seconds`. Each new frame is stamped `--live-lead-seconds` ahead (default 5, and it must be more than 2). The track file keeps the sensing timestamps. Frames whose samples are still more than 2 seconds ahead are put again as one injection, and the injection they replace is removed with `DELETE {mock_uss}/ridsp/injection/tests/{test_id}/{version}`. The version is the `version` field of the PUT reply. A sample closer than 2 seconds to the clock is left in place until 60 seconds after its last sample, then that injection is deleted. The flight id stays the track id (`t1`, `t2`), so several injections share an id. The dashboard merges them.
 
 Request body, one entry per track:
 
@@ -181,7 +199,7 @@ FastAPI, started from the repo root with `python -m uvicorn dashboard_api.app:ap
 
 `GET /api/tracks?source=interuss` gets a token from port 8085 with scope `rid.display_provider`, then calls `GET http://localhost:8081/mock/ridsp/v2/uss/flights`. The query uses `view=37.220,-80.435,37.240,-80.415` and `recent_positions_duration=60`. An optional `view` query on `/api/tracks` replaces that box. It must be four numbers, `lat,lng,lat,lng`.
 
-The reply uses the same `tracks` list. `source` is `interuss`. `uncertainty_m` is the ceiling of the reported horizontal class (`HA1m` is 1, `HA3m` is 3, `HA10m` is 10, `HA30m` is 30). `HAUnknown` and any other class become `null`. Speed, heading, and vertical speed are filled on the current position only. A speed of 255, a heading of 361, or a vertical speed of 63 is unknown and becomes `null`. `source_meta` is `null`. When the reply has no usable flights, `tracks` is empty and `note` explains that the Service Provider only returns the last 60 seconds, while a publish starts about 120 seconds ahead.
+The reply uses the same `tracks` list. `source` is `interuss`. Flights that share an id are one track, because a live publish stores each update as its own injection. `uncertainty_m` is the ceiling of the reported horizontal class (`HA1m` is 1, `HA3m` is 3, `HA10m` is 10, `HA30m` is 30). `HAUnknown` and any other class become `null`. Speed, heading, and vertical speed are filled on the current position only. A speed of 255, a heading of 361, or a vertical speed of 63 is unknown and becomes `null`. `source_meta` is `null`. When the reply has no usable flights, `tracks` is empty and `note` explains that the Service Provider only returns the last 60 seconds. A file publish starts about 120 seconds ahead. A live publish starts each frame about 5 seconds ahead.
 
 Errors: `400` when `source` is not `file` or `interuss`. `404` when the track file is missing. `422` when the file has no `points` list, or when `view` is not four coordinates. `502` when the token or flights request fails, including when nothing is listening on port 8081.
 
@@ -203,7 +221,12 @@ Each point has `track_id`, `time`, `lat`, `lng`, `alt`, `speed_mps`, `heading_de
 | `uncertainty.estimate.range_resolution_m(bandwidth_hz)` | bandwidth in Hz | metres |
 | `publish.mock_uss.write_track_points(points, path)` | `list[TrackPoint]`, output path | none. Writes the track file |
 | `publish.mock_uss.publish_tracks(points, *, mock_uss_url, oauth_url, test_id, lead_s=120, include_metadata=True)` | `list[TrackPoint]` | the sandbox reply (`dict`) |
+| `publish.mock_uss.LivePublisher(run_id, lead_s=5, min_ahead_s=2, ...).publish_frame(points, now=None)` | the new points of one frame | the sandbox reply. Replaces the open injection, or leaves it once a sample is within 2 s of the clock |
+| `publish.mock_uss.delete_injection(test_id, version, *, mock_uss_url, token)` | ids from the PUT | the sandbox reply |
 | `pipeline.process_local_detections(input_path, origin_path, *, max_tracks=3, gate_m=25.0, loader=..., announce=False)` | input and origin paths | `list[TrackPoint]` |
+| `pipeline.iter_stream_groups(lines, fmt, issues)` | JSON lines, `local` or `radar` | groups of `DetectionFrame`. A bad line is recorded in `issues` |
+| `pipeline.iter_replay_groups(frames, sleeper, elapsed)` | frames and two callables | one frame per group, after waiting out the stored gap |
+| `pipeline.consume_frame_groups(groups, origin, *, output_path=None, publisher=None)` | frame groups | `list[TrackPoint]`. One tracker for the whole run |
 | `dashboard_api.sources.interuss_source.load_tracks_interuss(origin_path, *, mock_uss_url, oauth_url, view)` | origin file and optional URLs | the dashboard track document, `source` `interuss` |
 
 Data types are in `middleware/models.py`: `Detection`, `DetectionFrame`, `TrackPoint`, `GeoPoint`, `SourceMeta`, `AntennaArray`.

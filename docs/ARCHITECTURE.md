@@ -8,10 +8,11 @@ This file shows how the pieces of the repo connect: who calls whom, and what pas
 
 ```mermaid
 flowchart LR
-    subgraph IN["Input files"]
+    subgraph IN["Input"]
         L["Local frames JSON"]
         R["Radar frames JSON<br/>from tools/radar_intake.py"]
         G["Geocoded points JSON"]
+        S["Sionna scene tool<br/>one JSON line per frame"]
     end
     subgraph MW["middleware (Python, standard library only)"]
         ING["ingest"] --> ASC["associate"] --> GEO["geocode"] --> UNC["uncertainty"]
@@ -25,6 +26,7 @@ flowchart LR
     FE["frontend<br/>React and Leaflet, port 5173"]
     L --> ING
     R --> ING
+    S --> ING
     UNC --> T
     G --> T
     T --> PUB
@@ -37,7 +39,7 @@ flowchart LR
     API --> SP
 ```
 
-Geocoded input is already latitude and longitude, so it skips `associate`, `geocode`, and `uncertainty` and goes straight to the track file. The map reads the track file by default. When it is set to InterUSS, the dashboard gets a token and reads flights from the mock Service Provider on port 8081. That address is known in advance. Finding the Service Provider through the DSS is still not built.
+Geocoded input is already latitude and longitude, so it skips `associate`, `geocode`, and `uncertainty` and goes straight to the track file. A live run does not import Sionna. `tools/sionna_scene_run.py --stream` writes one local-format JSON object per line as soon as that frame is traced, and the pipeline reads those lines with `--stream`. `--replay` plays a saved detection file at the spacing stored in it. The map reads the track file by default. When it is set to InterUSS, the dashboard gets a token and reads flights from the mock Service Provider on port 8081. That address is known in advance. Finding the Service Provider through the DSS is still not built.
 
 ## 2. Design names and code
 
@@ -51,6 +53,7 @@ The design documents and slides use the names in the left column.
 | Dashboard API | Serves the track file, or flights read back from the mock Service Provider | `dashboard_api/` |
 | Frontend | The map | `frontend/` |
 | Radar input tool | Runs HermesPy and writes a radar input file | `tools/radar_intake.py` |
+| Sionna scene tool | Flies the campus scene and writes local frames, or one frame per line | `tools/sionna_scene_run.py` |
 
 `middleware/publish/interuss_adapter.py` and `interuss_demo.py` are an earlier prototype payload. `--publish` does not use them.
 
@@ -65,7 +68,7 @@ Each has one job.
 | `associate/tracker.py` | Give detections track ids, estimate speed | Detections of one frame | `(track_id, Detection)` pairs |
 | `geocode/wgs84.py` | East, north, up metres to latitude, longitude, altitude | Position and scene origin | `GeoPoint` |
 | `uncertainty/estimate.py` | Estimate uncertainty from power, compute range resolution from bandwidth | Power or bandwidth | Metres |
-| `pipeline.py` | Run the steps in order, build `TrackPoint`s, write the file, optionally publish | Command line arguments | Track file |
+| `pipeline.py` | Run the steps in order, build `TrackPoint`s, write the file, optionally publish. `--stream` and `--replay` do this one frame at a time and keep the tracker | Command line arguments, a file, or JSON lines | Track file |
 | `publish/mock_uss.py` | Write the track file, build and send the injection | `TrackPoint` list | Track file, sandbox reply |
 | `dashboard_api/` | Group tracks and serve them. The file reader uses the track file. The InterUSS reader calls the mock Service Provider | Track file, or the flights reply | JSON for the frontend |
 | `frontend/` | Draw positions, paths, and uncertainty, play back by time | Dashboard API | The map |
@@ -106,6 +109,25 @@ sequenceDiagram
     PL->>WR: write_track_points(points, output)
 ```
 
+`--stream` and `--replay` use the same tracker, geocoder, and uncertainty step. The difference is when a frame is handled. `--stream` reads one JSON document per line and handles that line as soon as it arrives. `--replay` reads a finished local or radar file and waits out the gap between its timestamps. The tracker is created once, so a later frame keeps the ids from earlier frames. The track file is rewritten after each frame and keeps the sensing timestamps.
+
+```mermaid
+sequenceDiagram
+    participant SC as "sionna_scene_run --stream"
+    participant PL as "pipeline --stream"
+    participant TR as associate tracker
+    participant PU as LivePublisher
+    participant SP as mock Service Provider
+    SC->>PL: one local JSON object, stdout, flushed
+    PL->>TR: update this frame only
+    TR-->>PL: track ids carried over from earlier frames
+    PL->>PL: rewrite the track file, sensing timestamps unchanged
+    PL->>PU: publish_frame(the new points)
+    PU->>SP: PUT this frame, stamped about 5 s ahead
+    Note over PU,SP: Frames still more than 2 s ahead stay in one injection. The previous injection is deleted.
+    Note over PU,SP: A frame about to become current is left in place until the 60 s display window ends, then deleted.
+```
+
 ## 5. Publishing to InterUSS
 
 ```mermaid
@@ -126,6 +148,8 @@ sequenceDiagram
     SP-->>PU: injected_flights
     PU-->>PL: reply
 ```
+
+A file publish is one PUT. `--lead-seconds` (default 120) moves the first sample that far ahead, and every later sample keeps its original spacing. `--stream --publish` and `--replay --publish` do not use that lead. Each new frame is stamped `--live-lead-seconds` ahead (default 5). Frames whose samples are still more than 2 seconds ahead are sent again as one injection, and the injection they replace is deleted. A sample closer than that is left where it is, because replacing it would ask the DSS to start in the past. The map draws those finished injections for 60 seconds, which is as long as the flights query returns them. Each live injection id is `{test_id}-{frame}`, for example `live-1a2b3c4d-0002`. The PUT reply's `version` is what a later DELETE uses.
 
 ## 6. Showing tracks on the map
 
@@ -167,7 +191,7 @@ sequenceDiagram
     end
 ```
 
-The Vite dev server forwards requests that start with `/api` to port 8000. While InterUSS is selected, the map repeats the tracks request every 5 seconds. The Service Provider only includes positions from the last 60 seconds, and a publish places the first sample about 120 seconds ahead, so the InterUSS view can be empty until those times are current.
+The Vite dev server forwards requests that start with `/api` to port 8000. While InterUSS is selected, the map repeats the tracks request every second. The status check stays at every 5 seconds. The Service Provider only includes positions from the last 60 seconds. A file publish places the first sample about 120 seconds ahead, and a live publish places each new frame about 5 seconds ahead, so the InterUSS view stays empty until those times are current. Several injections can carry the same flight id. The dashboard merges them into one track.
 
 ## 7. How many aircraft
 
@@ -246,7 +270,6 @@ classDiagram
 
 ## 9. Not built yet
 
-- Reading Sionna output directly. `tools/sionna_scene_run.py` turns the campus Sionna scene into a local frames file, and the pipeline reads that file.
 - The frontend finding the Service Provider through the DSS. The map can read flights from the known mock Service Provider URL. It does not discover that URL.
 - A real DSS client. The sandbox injection route is the publish path, and the sandbox flights route is the read-back.
 - Direction from a single radar. Each range is placed straight north.

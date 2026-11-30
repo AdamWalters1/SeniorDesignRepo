@@ -6,10 +6,15 @@ measurement error comes from the Doppler study (see tools/README.md), not from S
 Output is a `--format local` file. No prompts and no plots.
 
     python tools/sionna_scene_run.py scenarios/campus_2drone_10s.json --scene <path>/burrus-test-3.xml
+
+`--stream` writes one local-format JSON object per line to stdout as soon as that
+frame is traced. The pipeline reads those lines with `--stream`. Sionna is not
+imported by the pipeline.
 """
 import argparse
 import json
 import math
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -128,7 +133,35 @@ def snr_db(echo_power):
     return TX_POWER_DBM + 2 * ANTENNA_GAIN_DBI + 10 * math.log10(echo_power) - noise_dbm + gain_db
 
 
-def run(scenario, scene_path, waveform="ofdm", seed=1, noise=True):
+def local_document(frames, waveform):
+    """One local-format document. `frames` may be the whole run or a single frame."""
+    return {
+        "description": "Sionna scene echoes: range, direction and Doppler from ray tracing, "
+                       "measurement error from the Doppler study.",
+        "units": {"position": "m", "radial_speed": "m/s, positive away from the sensor"},
+        "sensor": {
+            "id": SENSOR_ID, "type": "radar", "signal_type": waveform.upper(),
+            "carrier_frequency_hz": CARRIER_HZ, "bandwidth_hz": BANDWIDTH_HZ,
+            "position_m": SENSOR_POS_M.tolist(),
+            # Same values build_scene gives Sionna: one transmit antenna at the sensor
+            # position and one receive antenna RX_OFFSET_M east of it. Offsets are
+            # measured from the sensor position.
+            "antenna_array": {
+                "layout": "1x1 TX + 1x1 RX",
+                "num_elements": 2,
+                "tx_elements": [0],
+                "rx_elements": [1],
+                "polarization": POLARIZATION,
+                "element_positions_m": [[0.0, 0.0, 0.0], [RX_OFFSET_M, 0.0, 0.0]],
+            },
+        },
+        "axes": "x=east, y=north, z=up, origin at scene origin (not the antenna)",
+        "frames": frames,
+    }
+
+
+def iter_frames(scenario, scene_path, waveform="ofdm", seed=1, noise=True):
+    """Yield `(frame, truth)` for each scenario step. The scene stays loaded."""
     rng = np.random.default_rng(seed)
     scene, material, scene_object, mesh = build_scene(scene_path)
     drones = scenario["drones"]
@@ -136,7 +169,6 @@ def run(scenario, scene_path, waveform="ofdm", seed=1, noise=True):
     start = datetime.fromisoformat(scenario["start_time"].replace("Z", "+00:00"))
     wavelength = C / CARRIER_HZ
     sigma = NOISE[waveform]
-    frames, truth = [], []
 
     for k in range(scenario["num_frames"]):
         t = k * scenario["frame_period_s"]
@@ -166,33 +198,15 @@ def run(scenario, scene_path, waveform="ofdm", seed=1, noise=True):
                 "power": float(10 ** (level / 10)),
             })
         stamp = (start + timedelta(seconds=t)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-        frames.append({"time": stamp, "detections": detections})
-        truth.append({"time": stamp, "drones": frame_truth})
+        yield {"time": stamp, "detections": detections}, {"time": stamp, "drones": frame_truth}
 
-    document = {
-        "description": "Sionna scene echoes: range, direction and Doppler from ray tracing, "
-                       "measurement error from the Doppler study.",
-        "units": {"position": "m", "radial_speed": "m/s, positive away from the sensor"},
-        "sensor": {
-            "id": SENSOR_ID, "type": "radar", "signal_type": waveform.upper(),
-            "carrier_frequency_hz": CARRIER_HZ, "bandwidth_hz": BANDWIDTH_HZ,
-            "position_m": SENSOR_POS_M.tolist(),
-            # Same values build_scene gives Sionna: one transmit antenna at the sensor
-            # position and one receive antenna RX_OFFSET_M east of it. Offsets are
-            # measured from the sensor position.
-            "antenna_array": {
-                "layout": "1x1 TX + 1x1 RX",
-                "num_elements": 2,
-                "tx_elements": [0],
-                "rx_elements": [1],
-                "polarization": POLARIZATION,
-                "element_positions_m": [[0.0, 0.0, 0.0], [RX_OFFSET_M, 0.0, 0.0]],
-            },
-        },
-        "axes": "x=east, y=north, z=up, origin at scene origin (not the antenna)",
-        "frames": frames,
-    }
-    return document, truth
+
+def run(scenario, scene_path, waveform="ofdm", seed=1, noise=True):
+    frames, truth = [], []
+    for frame, truth_frame in iter_frames(scenario, scene_path, waveform, seed, noise):
+        frames.append(frame)
+        truth.append(truth_frame)
+    return local_document(frames, waveform), truth
 
 
 def _jitter(unit, rng):
@@ -206,19 +220,47 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("scenario", type=Path, help="scenario JSON (drones, frames, start time)")
     parser.add_argument("--scene", type=Path, required=True, help="Sionna scene XML, for example burrus-test-3.xml")
-    parser.add_argument("--output", type=Path, default=Path("sionna_detections.json"))
+    parser.add_argument("--output", type=Path, help="detection file. Defaults to sionna_detections.json unless --stream")
     parser.add_argument("--truth-output", type=Path, help="also write the true drone positions")
     parser.add_argument("--waveform", choices=sorted(NOISE), default="ofdm", help="picks the measurement error")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--no-noise", action="store_true", help="write Sionna's exact values")
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="write one local-format JSON object per frame to stdout as soon as it is traced",
+    )
     args = parser.parse_args()
 
-    document, truth = run(json.loads(args.scenario.read_text()), args.scene, args.waveform, args.seed, not args.no_noise)
-    args.output.write_text(json.dumps(document, indent=1))
+    scenario = json.loads(args.scenario.read_text())
+    frames, truth = [], []
+    for index, (frame, truth_frame) in enumerate(
+        iter_frames(scenario, args.scene, args.waveform, args.seed, not args.no_noise),
+        start=1,
+    ):
+        frames.append(frame)
+        truth.append(truth_frame)
+        if args.stream:
+            print(json.dumps(local_document([frame], args.waveform), separators=(",", ":")), flush=True)
+            print(
+                f"Frame {index}/{scenario['num_frames']}: {len(frame['detections'])} detections",
+                file=sys.stderr,
+                flush=True,
+            )
+    document = local_document(frames, args.waveform)
+    output = args.output
+    if output is None and not args.stream:
+        output = Path("sionna_detections.json")
+    if output is not None:
+        output.write_text(json.dumps(document, indent=1))
+        destination = sys.stderr if args.stream else sys.stdout
+        counts = [len(frame["detections"]) for frame in document["frames"]]
+        print(
+            f"Wrote {output}: {len(counts)} frames, detections per frame {counts}",
+            file=destination,
+        )
     if args.truth_output:
         args.truth_output.write_text(json.dumps(truth, indent=1))
-    counts = [len(f["detections"]) for f in document["frames"]]
-    print(f"Wrote {args.output}: {len(counts)} frames, detections per frame {counts}")
 
 
 if __name__ == "__main__":

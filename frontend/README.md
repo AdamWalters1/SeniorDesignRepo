@@ -233,7 +233,7 @@ The dashboard displays a connection indicator in the header.
 
 ### Tracking Data
 
-`MapView.jsx` requests `/api/tracks` for the file, or `/api/tracks?source=interuss` when InterUSS is selected in the header. InterUSS is requested again every 5 seconds.
+`MapView.jsx` requests `/api/tracks` for the file, or `/api/tracks?source=interuss` when InterUSS is selected in the header. InterUSS is requested again every second.
 
 FastAPI returns a JSON response containing tracks grouped by `track_id`.
 

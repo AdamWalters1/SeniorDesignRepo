@@ -4,12 +4,20 @@ The DSS rejects an airspace area that starts in the past, and it also rejects
 an area with no width or height. Sample files use old timestamps and a
 single-radar track may only move north, so this module shifts time forward
 and, when needed, adds one extra point so the advertised area is a real box.
+
+A file publish sends every track in one injection. A live publish sends the
+frames that are still in the future, replacing that injection as new frames
+arrive, and leaves an injection alone once its first sample is about to
+become current. The flights query only returns samples from the last 60
+seconds, so those finished injections are what the map draws as the path.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
@@ -18,6 +26,13 @@ from urllib.request import Request, urlopen
 from middleware.models import GeoPoint, TrackPoint, format_utc
 
 MIN_SPAN_DEG = 0.0001
+LIVE_LEAD_S = 5.0
+# A sample closer than this to the clock stays in the injection that already
+# holds it. Replacing that injection would ask the DSS to start in the past.
+LIVE_MIN_AHEAD_S = 2.0
+DISPLAY_WINDOW_S = 60.0
+
+logger = logging.getLogger("middleware.publish")
 
 
 def write_track_points(points: list[TrackPoint], path: str | Path) -> None:
@@ -193,6 +208,123 @@ def fetch_token(oauth_url: str, audience: str = "localhost") -> str:
         f"&intended_audience={audience}&scope=rid.inject_test_data"
     )
     return _request_json("GET", url)["access_token"]
+
+
+def delete_injection(
+    test_id: str,
+    version: str,
+    *,
+    mock_uss_url: str,
+    token: str,
+) -> dict:
+    """Remove one injection. The version comes from the PUT that created it."""
+    url = f"{mock_uss_url.rstrip('/')}/ridsp/injection/tests/{test_id}/{version}"
+    return _request_json("DELETE", url, token=token)
+
+
+@dataclass
+class _Injection:
+    test_id: str
+    version: str
+    latest: datetime
+
+
+class LivePublisher:
+    """Publish one frame at a time without pushing earlier samples forward.
+
+    Each new frame is stamped ``lead_s`` ahead of the clock. Frames that are
+    still further ahead than ``min_ahead_s`` stay in one injection, and that
+    injection is replaced so the path is one flight. Once a sample is about
+    to become current, its injection is left in place until the 60 second
+    display window has passed, then deleted.
+    """
+
+    def __init__(
+        self,
+        *,
+        mock_uss_url: str = "http://localhost:8081",
+        oauth_url: str = "http://localhost:8085",
+        run_id: str,
+        lead_s: float = LIVE_LEAD_S,
+        min_ahead_s: float = LIVE_MIN_AHEAD_S,
+        include_metadata: bool = True,
+    ) -> None:
+        if lead_s <= min_ahead_s:
+            raise ValueError("live lead must be longer than the minimum ahead time")
+        self.mock_uss_url = mock_uss_url
+        self.oauth_url = oauth_url
+        self.run_id = run_id
+        self.lead_s = lead_s
+        self.min_ahead_s = min_ahead_s
+        self.include_metadata = include_metadata
+        self.open_points: list[TrackPoint] = []
+        self.open: _Injection | None = None
+        self.sealed: list[_Injection] = []
+        self._frame = 0
+        self.last_test_id = ""
+
+    def publish_frame(self, points: list[TrackPoint], *, now: datetime | None = None) -> dict:
+        """Publish this frame. Earlier future frames stay attached to it."""
+        if not points:
+            return {}
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("now must include a timezone")
+        shifted = shift_to_future(points, lead_s=self.lead_s, now=current)
+        horizon = current + timedelta(seconds=self.min_ahead_s)
+        carried = [point for point in self.open_points if point.time > horizon]
+        sealing = self.open is not None and len(carried) != len(self.open_points)
+        previous = self.open
+        body_points = shifted if sealing else [*carried, *shifted]
+
+        self._frame += 1
+        test_id = f"{self.run_id}-{self._frame:04d}"
+        self.last_test_id = test_id
+        token = fetch_token(self.oauth_url)
+        url = f"{self.mock_uss_url.rstrip('/')}/ridsp/injection/tests/{test_id}"
+        result = _request_json(
+            "PUT",
+            url,
+            build_injection_body(body_points, include_metadata=self.include_metadata),
+            token,
+        )
+        version = result.get("version")
+        if not isinstance(version, str) or not version:
+            raise RuntimeError(
+                f"Injection {test_id} had no version, so a later frame cannot replace it"
+            )
+        # The area pad, when there is one, sits one second after the last sample.
+        latest = max(point.time for point in body_points) + timedelta(seconds=1)
+        self.open = _Injection(test_id, version, latest)
+        self.open_points = body_points
+        if sealing and previous is not None:
+            self.sealed.append(previous)
+        elif previous is not None and not self._delete(previous, token):
+            self.sealed.append(previous)
+        self._expire(current, token)
+        return result
+
+    def _delete(self, item: _Injection, token: str) -> bool:
+        try:
+            delete_injection(
+                item.test_id,
+                item.version,
+                mock_uss_url=self.mock_uss_url,
+                token=token,
+            )
+        except RuntimeError as error:
+            logger.warning("Could not remove injection %s: %s", item.test_id, error)
+            return False
+        return True
+
+    def _expire(self, now: datetime, token: str) -> None:
+        still: list[_Injection] = []
+        for item in self.sealed:
+            aged_out = item.latest + timedelta(seconds=DISPLAY_WINDOW_S) <= now
+            if aged_out and self._delete(item, token):
+                continue
+            still.append(item)
+        self.sealed = still
 
 
 def publish_tracks(

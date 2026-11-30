@@ -18,7 +18,7 @@ middleware/          Pipeline we write (Python, standard library only)
 dashboard_api/       FastAPI service. Serves the track file, or flights read back from the mock Service Provider
 frontend/            React and Leaflet map (see frontend/README.md)
 tools/               radar_intake.py runs HermesPy and writes a radar input file
-                     sionna_scene_run.py flies drones through the campus Sionna scene (see tools/README.md)
+                     sionna_scene_run.py flies drones through the campus Sionna scene and can stream one frame per line (see tools/README.md)
 data/hermespy/       radar_fmcw_11s.json = HermesPy FMCW range and power, with a sensor block
 data/sionna/         campus_2drone_10s.json = Sionna scene echoes for 2 crossing aircraft (local metres), with the true positions beside it
 data/synthetic/      hermes_pointcloud_10s.json = HermesPy-like local metres
@@ -80,5 +80,21 @@ mock Service Provider at `http://localhost:8081`. Sample timestamps are shifted
 so the first one starts two minutes in the future, because the DSS rejects a
 past start time. Each run uses a new test id. The sandbox from
 `interuss/monitoring` must already be running.
+
+A live run does not wait for the whole file. The scene tool writes one local
+frame per line, and the pipeline tracks that line immediately. `--replay`
+does the same publish from a saved file, at the spacing stored in the file.
+Each live frame is stamped about 5 seconds ahead, not 120. The track file
+keeps the sensing timestamps.
+
+```bash
+python tools/sionna_scene_run.py scenarios/campus_2drone_10s.json \
+  --scene <path>/burrus-test-3.xml --stream \
+  | python -m middleware.pipeline - --stream \
+  --origin scenarios/campus_origin.json --publish
+
+python -m middleware.pipeline data/sionna/campus_2drone_10s.json \
+  --origin scenarios/campus_origin.json --replay --publish
+```
 
 `--no-metadata-in-report` leaves the one-line source description out of the published flight details.

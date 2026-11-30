@@ -34,14 +34,15 @@ DEFAULT_SENSOR_POSITION_M = (0.0, 0.0, 25.0)
 DEFAULT_BORESIGHT_ENU = (0.0, 1.0, 0.0)  # facing north
 
 
-def load_radar_detection_frames(
-    path: str | Path,
+def frames_from_radar_document(
+    document: dict,
     *,
     sensor_position_m: tuple[float, float, float] | None = None,
     boresight_enu: tuple[float, float, float] = DEFAULT_BORESIGHT_ENU,
     issues: list[str] | None = None,
+    source: str = "input",
 ) -> list[DetectionFrame]:
-    """Load range/power frames and return local-metre detection frames.
+    """Build local-metre frames from one already-parsed radar document.
 
     A reading with a missing or null field, a negative range or a
     non-positive power is skipped and logged. It never becomes a track. Pass a
@@ -52,7 +53,6 @@ def load_radar_detection_frames(
         raise ValueError("Boresight must have a horizontal component")
     direction = (boresight_enu[0] / length, boresight_enu[1] / length)
 
-    document = _read_json(path)
     source_meta = read_source_meta(
         document.get("sensor"), issues, default_position_m=DEFAULT_SENSOR_POSITION_M
     )
@@ -96,5 +96,22 @@ def load_radar_detection_frames(
                 skip_reading(issues, f"frame {frame_index} reading {item_index}: {error}")
         frames.append(DetectionFrame(raw_frame["time"], detections))
     if not frames:
-        raise ValueError(f"{path} contains no detection frames")
+        raise ValueError(f"{source} contains no detection frames")
     return frames
+
+
+def load_radar_detection_frames(
+    path: str | Path,
+    *,
+    sensor_position_m: tuple[float, float, float] | None = None,
+    boresight_enu: tuple[float, float, float] = DEFAULT_BORESIGHT_ENU,
+    issues: list[str] | None = None,
+) -> list[DetectionFrame]:
+    """Load range/power frames and return local-metre detection frames."""
+    return frames_from_radar_document(
+        _read_json(path),
+        sensor_position_m=sensor_position_m,
+        boresight_enu=boresight_enu,
+        issues=issues,
+        source=str(path),
+    )
